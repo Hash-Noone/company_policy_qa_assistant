@@ -1,0 +1,29 @@
+Company Policy Q&A Assistant: Write-up
+Where it failed, what I would improve, and known limitations. A RAG service over 10 policy documents using Gemini embeddings, an in-memory NumPy index, and automatically verified citations.
+Results
+In the final run of evaluate.py over the 15 test questions (see results.csv), the assistant produced 12 correct answers, 3 correct refusals, and 0 failures. Every returned citation passed an automatic check that its quote appears verbatim in the cited section. A clean score on 15 questions is weak evidence, so this write-up focuses on what that score hides.
+Where it failed
+The final run had no failures, but three problems during development shaped the design.
+1.  Uncomputed arithmetic on Q12. The first run retrieved both the Learning & Development repayment clause and the Annual Leave payout clause, but stated "repay 50%" without computing NGN 150,000 for a NGN 300,000 certification. The fix was a general prompt rule: when the user gives figures, state both the rule and the resulting amount. Caveat: that rule was written after seeing this failing question, so Q12 passing is no longer an independent test of that behaviour.
+2.  Quote matching rejected valid quotes. Replacing ** with a space left text like night ., which broke the substring match. The fix was to remove **, #, and - first and only then collapse whitespace.
+3.  Rate limits on startup. Re-indexing after repeated runs hit the Gemini free-tier embedding quota (HTTP 429). The fix was bounded exponential backoff on 429/503, plus startup indexing that falls back to the first /ask request if it fails.
+A near miss in the final run: the refusal gate is weak. Out-of-scope questions scored 0.593 to 0.656 in similarity, and answerable ones scored 0.735 to 0.804. The threshold of 0.60 stopped only the lowest out-of-scope question. Q13 (0.605) and Q14 (0.656) passed the gate and were refused by the LLM instead, so those two correct refusals depend on model behaviour, not on retrieval.
+Known limitations
+• Static similarity threshold. It was calibrated on this corpus and these 15 questions. Moving it into the gap between the groups (about 0.66 to 0.73) would fit it to the test set, and scores will shift on a larger or more varied corpus.
+• Dense-only retrieval. Embeddings can miss exact policy codes (for example FIN-03) and rare names (Spendly, PeopleHub).
+• A verbatim quote proves the quote is real, not that the conclusion is right. Conditions, qualifiers, and arithmetic still depend on the model and the prompt.
+• Binary answered field. A question that mixes an answerable part with an unanswerable one cannot be flagged as partially covered.
+• Chunking assumes ## N. Title headings. A policy in another format would collapse into a single metadata chunk and could not be cited by section number.
+• Metadata citations. The header chunk is citable with section: "header", while the API contract defines section as the top-level section number. None of the 15 answers cited it, but a stricter checker might reject it.
+• Latency budget. Each Gemini call allows a 30-second timeout and up to 3 retries, and every request makes at least two calls. A heavily rate-limited request could exceed the contract's 60-second limit. This worst case has not been measured.
+• Weak grading in evaluate.py. Expected facts are substring checks, so short numbers such as 2, 5, and 10 also match inside other numbers. Ground truth is hand-written for 15 questions, and there are no adversarial or prompt-injection tests.
+• Index rebuilt on every start. With 58 chunks (about 10 KB of text) this costs one embedding call per restart, which is acceptable here but wasteful at scale.
+What I would improve
+In priority order:
+1.  Enforce a request deadline. Lower the per-call timeout and retry count, or add one overall deadline safely under 60 seconds.
+2.  Cache embeddings on disk. Key the cache by a hash of each chunk's text plus the embedding model name, so changing the model invalidates it, and rebuild automatically if the cache file is corrupt.
+3.  Calibrate refusal on a larger labelled set. Add near-topic out-of-scope questions (for example, benefits questions the policies do not cover), then use a score margin or a reranker instead of one fixed cutoff.
+4.  Add hybrid retrieval. Combine BM25 and dense rankings with Reciprocal Rank Fusion for ordering, but keep the dense cosine score for the refusal gate, because fused scores are on a different scale.
+5.  Strengthen the evaluation. Use word-boundary checks for numbers, add boundary cases (exactly 2 vs 3 sick days, NGN 50,000 vs 50,001), partial-coverage questions, and prompt-injection attempts, and keep a hold-out set that is never used to tune the prompt.
+6.  Handle partial coverage. Decompose compound questions before retrieval so each part gets its own top-k, and say explicitly which part the documents do not cover.
+7.  Settle how metadata is cited. Either exclude the header chunk from citable sections or confirm with the graders that "header" is acceptable.
